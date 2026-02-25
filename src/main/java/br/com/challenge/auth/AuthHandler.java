@@ -2,32 +2,35 @@ package br.com.challenge.auth;
 
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestHandler;
+import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyRequestEvent;
+import com.amazonaws.services.lambda.runtime.events.APIGatewayProxyResponseEvent;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 
-public class AuthHandler implements RequestHandler<Map<String, Object>, Map<String, Object>> {
+public class AuthHandler implements RequestHandler<APIGatewayProxyRequestEvent, APIGatewayProxyResponseEvent> {
 
     private final DbClientRepository repo = new DbClientRepository();
     private final JwtService jwtService = new JwtService();
+    private final ObjectMapper mapper = new ObjectMapper();
 
     @Override
-    public Map<String, Object> handleRequest(Map<String, Object> event, Context context) {
+    public APIGatewayProxyResponseEvent handleRequest(APIGatewayProxyRequestEvent event, Context context) {
 
         try {
-            String body = (String) event.get("body");
+            String body = event.getBody();
 
             String cpf = JsonAuthentication.extractCpf(body);
             String password = JsonAuthentication.extractPassword(body);
 
             if (!CpfValidator.isValid(cpf)) {
                 context.getLogger().log("BODY RECEBIDO: " + body);
-                return apiResponse(400, "{\"message\":\"CPF inválido\"}");
+                return apiResponse(400, mapper.writeValueAsString(Map.of("message", "CPF inválido")));
             }
 
             if (password == null || password.isBlank()) {
-                return apiResponse(400, "{\"message\":\"Senha é obrigatória\"}");
+                return apiResponse(400, mapper.writeValueAsString(Map.of("message", "Senha é obrigatória")));
             }
 
             cpf = cpf.replaceAll("\\D", "");
@@ -35,36 +38,41 @@ public class AuthHandler implements RequestHandler<Map<String, Object>, Map<Stri
             Optional<DbClientRepository.UserRecord> userOpt = repo.findByDocument(cpf);
 
             if (userOpt.isEmpty()) {
-                return apiResponse(404, "{\"message\":\"Cliente não encontrado\"}");
+                return apiResponse(404, mapper.writeValueAsString(Map.of("message", "Cliente não encontrado")));
             }
 
             DbClientRepository.UserRecord user = userOpt.get();
 
             if (!repo.verifyPassword(password, user.hashedPassword())) {
-                return apiResponse(401, "{\"message\":\"Usuário ou senha inválidos\"}");
+                return apiResponse(401, mapper.writeValueAsString(Map.of("message", "Usuário ou senha inválidos")));
             }
 
             String token = jwtService.generateToken(cpf, user.role());
 
-            return apiResponse(200,
-                    "{\"authorized\":true,\"message\":\"Cliente autenticado com sucesso\",\"token\":\"" + token + "\"}"
-            );
+            return apiResponse(200, mapper.writeValueAsString(Map.of(
+                    "authorized", true,
+                    "message", "Cliente autenticado com sucesso",
+                    "token", token
+            )));
 
         } catch (Exception e) {
             context.getLogger().log("Erro AuthHandler: " + e.getMessage());
-            return apiResponse(500, "{\"message\":\"Erro interno\"}");
+            return apiResponse(500, jsonError("Erro interno"));
         }
     }
 
-    private Map<String, Object> apiResponse(int statusCode, String jsonBody) {
-        Map<String, String> headers = new HashMap<>();
-        headers.put("Content-Type", "application/json");
+    private APIGatewayProxyResponseEvent apiResponse(int statusCode, String jsonBody) {
+        return new APIGatewayProxyResponseEvent()
+                .withStatusCode(statusCode)
+                .withHeaders(Map.of("Content-Type", "application/json"))
+                .withBody(jsonBody);
+    }
 
-        Map<String, Object> resp = new HashMap<>();
-        resp.put("statusCode", statusCode);
-        resp.put("headers", headers);
-        resp.put("body", jsonBody);
-
-        return resp;
+    private String jsonError(String message) {
+        try {
+            return mapper.writeValueAsString(Map.of("message", message));
+        } catch (Exception e) {
+            return "{\"message\":\"" + message + "\"}";
+        }
     }
 }
