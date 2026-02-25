@@ -5,8 +5,9 @@ import com.amazonaws.services.lambda.runtime.RequestHandler;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
-public class AuthHandler  implements RequestHandler<Map<String, Object>, Map<String, Object>>  {
+public class AuthHandler implements RequestHandler<Map<String, Object>, Map<String, Object>> {
 
     private final DbClientRepository repo = new DbClientRepository();
     private final JwtService jwtService = new JwtService();
@@ -20,25 +21,30 @@ public class AuthHandler  implements RequestHandler<Map<String, Object>, Map<Str
             String cpf = JsonAuthentication.extractCpf(body);
             String password = JsonAuthentication.extractPassword(body);
 
-
             if (!CpfValidator.isValid(cpf)) {
                 context.getLogger().log("BODY RECEBIDO: " + body);
                 return apiResponse(400, "{\"message\":\"CPF inválido\"}");
+            }
 
+            if (password == null || password.isBlank()) {
+                return apiResponse(400, "{\"message\":\"Senha é obrigatória\"}");
             }
 
             cpf = cpf.replaceAll("\\D", "");
-            Boolean status = repo.getClientStatusByCpfAndPassword(cpf, password);
 
-            if (status == null) {
+            Optional<DbClientRepository.UserRecord> userOpt = repo.findByDocument(cpf);
+
+            if (userOpt.isEmpty()) {
                 return apiResponse(404, "{\"message\":\"Cliente não encontrado\"}");
             }
 
-            if (!status) {
-                return apiResponse(403, "{\"message\":\"Cliente não autorizado\"}");
+            DbClientRepository.UserRecord user = userOpt.get();
+
+            if (!repo.verifyPassword(password, user.hashedPassword())) {
+                return apiResponse(401, "{\"message\":\"Usuário ou senha inválidos\"}");
             }
 
-            String token = jwtService.generateToken(cpf);
+            String token = jwtService.generateToken(cpf, user.role());
 
             return apiResponse(200,
                     "{\"authorized\":true,\"message\":\"Cliente autenticado com sucesso\",\"token\":\"" + token + "\"}"
@@ -61,5 +67,4 @@ public class AuthHandler  implements RequestHandler<Map<String, Object>, Map<Str
 
         return resp;
     }
-
 }

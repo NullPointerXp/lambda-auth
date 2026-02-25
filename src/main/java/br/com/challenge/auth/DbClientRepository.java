@@ -1,9 +1,12 @@
 package br.com.challenge.auth;
 
+import org.mindrot.jbcrypt.BCrypt;
+
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.util.Optional;
 
 public class DbClientRepository {
 
@@ -13,21 +16,29 @@ public class DbClientRepository {
     private static final String DB_USER = System.getenv("DB_USER");
     private static final String DB_PASSWORD = System.getenv("DB_PASSWORD");
 
-    public Boolean  getClientStatusByCpfAndPassword(String cpf, String password) throws Exception {
-
+    public Optional<UserRecord> findByDocument(String document) throws Exception {
         String url = "jdbc:postgresql://" + DB_HOST + ":" + DB_PORT + "/" + DB_NAME;
-        String sql = "SELECT status FROM clientes WHERE cpf = ? AND password = ? LIMIT 1";
+        String sql = "SELECT password, role FROM users WHERE document = ? LIMIT 1";
 
         try (Connection conn = DriverManager.getConnection(url, DB_USER, DB_PASSWORD);
              PreparedStatement stmt = conn.prepareStatement(sql)) {
 
-            stmt.setString(1, cpf);
-            stmt.setString(2, password);
+            stmt.setString(1, document);
 
             try (ResultSet rs = stmt.executeQuery()) {
-                if (!rs.next()) return false;
-                return rs.getBoolean("status");
+                if (!rs.next()) return Optional.empty();
+
+                return Optional.of(new UserRecord(
+                        rs.getString("password"),
+                        rs.getString("role")
+                ));
             }
         }
     }
+
+    public boolean verifyPassword(String rawPassword, String hashedPassword) {
+        return BCrypt.checkpw(rawPassword, hashedPassword);
+    }
+
+    public record UserRecord(String hashedPassword, String role) {}
 }
