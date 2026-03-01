@@ -23,262 +23,299 @@
 
 </div>
 
-API Serverless na AWS composta por:
+---
 
-- **AWS Lambda** (Java 17) - 2 funções para autenticação e autorização JWT
-- **API Gateway HTTP API** - Endpoint REST para autenticação
-- **PostgreSQL no RDS** - Autentica diretamente na tabela `users` do app-siaes
-- **Terraform** - Infraestrutura como código com arquitetura modular
+## O que é este projeto?
+
+Este projeto é o **ponto de entrada** de toda a aplicação SIAES. Nenhuma requisição chega diretamente ao sistema — tudo passa por aqui primeiro.
+
+Ele é composto por:
+
+- **API Gateway** — a "porta da frente". Recebe todas as requisições dos usuários e decide para onde enviar.
+- **Lambda Authenticate** — uma função serverless que faz o login. Recebe CPF e senha, verifica no banco de dados e devolve um token JWT.
+- **Lambda JWT Authorizer** — um "segurança na porta". Antes de encaminhar qualquer requisição para o sistema principal, verifica se o token JWT é válido.
+- **VPC Link** — um túnel privado que conecta o API Gateway ao sistema principal (app-siaes) rodando no Kubernetes, sem expor nada à internet.
+
+Toda a infraestrutura é provisionada com **Terraform** e o deploy do código é feito automaticamente pelo **GitHub Actions**.
+
+---
+
+## Como funciona?
+
+### 1. Login (rota pública)
+
+O usuário envia CPF e senha para o API Gateway. A Lambda consulta o banco de dados, verifica a senha e retorna um token JWT.
+
+```
+Usuário
+  │  POST /authenticate { cpf, password }
+  ▼
+API Gateway
+  │
+  ▼
+Lambda Authenticate ──── VPC ──── RDS PostgreSQL (tabela users)
+  │
+  │  1. Busca o usuário pelo CPF
+  │  2. Verifica a senha com BCrypt
+  │  3. Gera token JWT (subject = login do usuário, issuer = siaes-api)
+  ▼
+Token JWT (resposta)
+```
+
+### 2. Acessando o sistema (rotas protegidas)
+
+Com o token em mãos, o usuário faz requisições para qualquer endpoint. O API Gateway intercepta, chama o Lambda Authorizer para validar o token, e só então encaminha para o app-siaes via túnel privado (VPC Link).
+
+```
+Usuário (com token)
+  │  GET /service-orders  +  Authorization: Bearer <token>
+  ▼
+API Gateway
+  │
+  ├── Lambda Authorizer ── Token válido?
+  │                            │
+  │                       Sim ─┘
+  ▼
+VPC Link (túnel privado)
+  │
+  ▼
+ALB interno ──── EKS (app-siaes)
+```
+
+Se o token for inválido ou ausente, o API Gateway retorna `403 Forbidden` sem nem chegar ao app-siaes.
+
+### Diagrama completo
+
+```
+                         ┌──────────────────────────────────────────────────────────┐
+                         │                     AWS Cloud                            │
+                         │                                                          │
+   Usuário ──────────>  API Gateway HTTP                                            │
+                         │    │                                                     │
+                         │    ├── POST /authenticate ──> Lambda Authenticate ──┐    │
+                         │    │                              (login)           │    │
+                         │    │                                                │    │
+                         │    │                                          RDS PostgreSQL
+                         │    │                                          (banco compartilhado
+                         │    │                                           com o app-siaes)
+                         │    │                                                     │
+                         │    └── ANY /* ──> Lambda Authorizer                      │
+                         │                    (valida JWT)                           │
+                         │                        │                                 │
+                         │                   Token OK?                              │
+                         │                    ↓ Sim                                 │
+                         │              VPC Link (privado)                          │
+                         │                    ↓                                     │
+                         │              ALB interno                                 │
+                         │                    ↓                                     │
+                         │              EKS (app-siaes)                             │
+                         │                                                          │
+                         └──────────────────────────────────────────────────────────┘
+```
+
+---
+
+## Compatibilidade de tokens
+
+Os tokens gerados pela Lambda são **100% compatíveis** com o Spring Security do app-siaes. Ambos usam:
+
+| Propriedade | Lambda | App-siaes |
+|---|---|---|
+| Algoritmo | HMAC256 | HMAC256 |
+| Secret | `JWT_SECRET` (env var) | `api.security.token.secret` (mesmo valor) |
+| Issuer | `siaes-api` | `siaes-api` |
+| Subject | `login` do usuário | `login` do usuário |
+| Claim `role` | Sim | Sim |
+| Claim `login` | Sim | Sim |
+
+Quando a requisição chega ao app-siaes pelo VPC Link, o Spring Security valida o token normalmente e autentica o usuário com suas permissões (ADMIN, COLLABORATOR, CLIENT).
 
 ---
 
 ## Pre-requisitos
 
-- Java 17
-- Maven
-- AWS CLI configurado
-- Terraform >= 1.0
-- Projetos `infra-app` e `infra-db` já provisionados (a Lambda depende da VPC e do RDS)
+| Ferramenta | Versão | Para que serve |
+|---|---|---|
+| Java | 17 | Compilar o código das Lambdas |
+| Maven | 3.x | Gerenciar dependências e build |
+| AWS CLI | 2.x | Comunicar com a AWS |
+| Terraform | >= 1.0 | Provisionar a infraestrutura |
+
+Os projetos abaixo precisam estar provisionados **antes**:
+
+1. **infra-app** — VPC, subnets e cluster EKS
+2. **infra-db** — banco de dados PostgreSQL (RDS)
+3. **app-siaes** — a aplicação precisa estar rodando no EKS com o Ingress criado (o ALB precisa existir)
+
+> **Ordem de deploy:** `infra-app` → `infra-db` → `app-siaes` → `lambda-auth`
 
 ---
 
-## Arquitetura da Infraestrutura
-
-A infraestrutura segue o padrão **modular** com separação por ambientes, baseado no projeto `infra-app`. As dependências entre projetos são resolvidas via `terraform_remote_state`, eliminando a necessidade de SSM Parameter Store.
-
-### Estrutura de Diretórios
+## Estrutura do projeto
 
 ```
-infra/
-├── modules/                          # Módulos reutilizáveis
-│   ├── lambda/                       # Módulo genérico para funções Lambda
-│   │   ├── main.tf
-│   │   ├── variables.tf
-│   │   └── outputs.tf
-│   ├── api-gateway/                  # Módulo para API Gateway HTTP API
-│   │   ├── main.tf
-│   │   ├── variables.tf
-│   │   └── outputs.tf
-│   ├── s3-artifacts/                 # Módulo para bucket S3 + upload de artefatos
-│   │   ├── main.tf
-│   │   ├── variables.tf
-│   │   └── outputs.tf
-│   └── iam-lambda/                   # Módulo para IAM Role de execução Lambda
-│       ├── main.tf
-│       ├── variables.tf
-│       └── outputs.tf
-└── environments/                     # Configurações por ambiente
-    └── prod/                         # Ambiente de produção
-        ├── backend.tf                # Backend S3 para state remoto
-        ├── main.tf                   # Composição dos módulos + remote states
-        ├── variables.tf              # Declaração de variáveis
-        ├── outputs.tf                # Outputs do ambiente
-        └── terraform.tfvars.example  # Exemplo de valores das variáveis
+lambda-auth/
+├── src/main/java/br/com/challenge/
+│   ├── auth/                          # Lambda de autenticação (login)
+│   │   ├── AuthHandler.java           # Recebe CPF+senha, consulta DB, retorna JWT
+│   │   ├── CpfValidator.java          # Validação de CPF
+│   │   ├── DbClientRepository.java    # Consulta banco + verificação BCrypt
+│   │   ├── JsonAuthentication.java    # Parse do JSON de entrada
+│   │   └── JwtService.java            # Geração de tokens JWT
+│   └── authorizer/                    # Lambda de autorização (valida tokens)
+│       ├── App.java                   # Verifica se o JWT é válido
+│       └── TokenExtractor.java        # Extrai token do header Authorization
+│
+├── infra/
+│   ├── modules/                       # Módulos Terraform reutilizáveis
+│   │   ├── lambda/                    # Cria uma função Lambda
+│   │   ├── api-gateway/               # Cria API Gateway com rotas, authorizer e VPC Link
+│   │   ├── s3-artifacts/              # Cria o bucket S3 para o JAR
+│   │   └── iam-lambda/                # Cria permissões (IAM Role) das Lambdas
+│   └── environments/
+│       └── prod/                      # Configuração de produção
+│           ├── main.tf                # Composição dos módulos + remote states
+│           ├── variables.tf           # Variáveis de entrada
+│           ├── outputs.tf             # Valores exportados (URL da API, ARNs)
+│           ├── backend.tf             # State remoto (S3)
+│           └── terraform.tfvars.example
+│
+└── .github/workflows/
+    └── deploy.yml                     # CI/CD automático
 ```
-
-### Dependências entre Projetos (Remote State)
-
-O `lambda-auth` lê o state remoto de dois outros projetos para obter valores de rede e banco de dados automaticamente:
-
-```
-infra-app                     infra-db                      lambda-auth
-(VPC, EKS, ECR)              (RDS PostgreSQL)              (Lambdas, API GW)
-     │                             │                             │
-     │  terraform_remote_state     │  terraform_remote_state     │
-     ├────────────────────────────>├────────────────────────────>│
-     │                             │                             │
-     │  Outputs lidos:             │  Outputs lidos:             │
-     │  - private_subnets ─────────┼───────────────────────────> │ subnet_ids (VPC config)
-     │  - vpc_id ──────────────────┼───────────────────────────> │ (referência)
-     │                             │  - rds_security_group_id ──>│ security_group_ids
-     │                             │  - rds_address ────────────>│ DB_HOST
-     │                             │  - rds_port ───────────────>│ DB_PORT
-     │                             │  - rds_database_name ──────>│ DB_NAME
-```
-
-| Remote State | Bucket S3 | Key | Dados obtidos |
-|---|---|---|---|
-| `infra-app` | `tf-state-backend-siaes` | `siaes/prod/terraform.tfstate` | VPC ID, subnets privadas |
-| `infra-db` | `tfstate-infra-db` | `terraform-state/rds-db-prod.tfstate` | SG do RDS, host, porta, nome do banco |
-
-### Módulos
-
-#### `modules/lambda`
-
-Módulo genérico que cria uma função AWS Lambda. Utilizado 2 vezes no ambiente `prod` com configurações diferentes.
-
-| Variável | Descrição | Obrigatória |
-|---|---|---|
-| `function_name` | Nome da função Lambda | Sim |
-| `handler` | Handler (classe::método) | Sim |
-| `role_arn` | ARN da IAM Role | Sim |
-| `s3_bucket` | Bucket S3 com o artefato | Sim |
-| `s3_key` | Key do artefato no S3 | Sim |
-| `source_code_hash` | Hash para forçar atualização | Sim |
-| `runtime` | Runtime (default: `java17`) | Não |
-| `timeout` | Timeout em segundos (default: `20`) | Não |
-| `memory_size` | Memória em MB (default: `512`) | Não |
-| `vpc_config` | Config de VPC com `security_group_ids` e `subnet_ids` | Não |
-| `environment_variables` | Mapa de variáveis de ambiente | Não |
-| `tags` | Tags do recurso | Não |
-
-#### `modules/api-gateway`
-
-Módulo que cria um API Gateway HTTP API com stage e rotas integradas a Lambdas.
-
-| Variável | Descrição | Obrigatória |
-|---|---|---|
-| `api_name` | Nome da API Gateway | Sim |
-| `routes` | Mapa de rotas (route_key, lambda_invoke_arn, lambda_function_name) | Sim |
-| `stage_name` | Nome do stage (default: `Prod`) | Não |
-| `tags` | Tags do recurso | Não |
-
-#### `modules/s3-artifacts`
-
-Módulo que cria um bucket S3 e faz upload do artefato (JAR). O bucket é criado automaticamente com nome único por account ID.
-
-| Variável | Descrição | Obrigatória |
-|---|---|---|
-| `bucket_name` | Nome do bucket S3 | Sim |
-| `artifact_key` | Key (caminho) do artefato no bucket | Sim |
-| `artifact_source` | Caminho local do artefato para upload | Sim |
-| `tags` | Tags do recurso | Não |
-
-#### `modules/iam-lambda`
-
-Módulo que cria a IAM execution role para as Lambdas com as policies necessárias (CloudWatch Logs, VPC access, S3 read).
-
-| Variável | Descrição | Obrigatória |
-|---|---|---|
-| `role_name` | Nome da IAM Role | Sim |
-| `s3_bucket_arn` | ARN do bucket S3 para permissão de leitura | Sim |
-| `enable_vpc_access` | Habilitar acesso VPC/ENI (default: `true`) | Não |
-| `tags` | Tags do recurso | Não |
-
-### Recursos Provisionados (Ambiente Prod)
-
-| Recurso | Nome | Descrição |
-|---|---|---|
-| S3 Bucket | `lambda-auth-artifacts-{account_id}` | Bucket para artefatos (JAR) |
-| IAM Role | `lambda-auth-lambda-role` | Execution role com permissões VPC + S3 + CloudWatch |
-| Lambda | `lambda-auth-jwt-authorizer` | Valida assinatura e expiração do token JWT |
-| Lambda | `lambda-auth-authenticate` | Autentica via CPF+senha contra tabela `users` do app-siaes (BCrypt) |
-| API Gateway | `lambda-auth-api` | HTTP API com stage `Prod` |
-| Rota | `POST /authenticate` | Endpoint de autenticação integrado à Lambda authenticate |
-
-### Diagrama de Fluxo
-
-```
-Cliente
-  │
-  ▼
-API Gateway (HTTP API)
-  │  POST /authenticate { cpf, password }
-  ▼
-Lambda: authenticate ──── VPC ──── RDS PostgreSQL (tabela users)
-  │                    (subnets do infra-app)  (config do infra-db)
-  │  1. SELECT password, role FROM users WHERE document = ?
-  │  2. BCrypt.checkpw(password, hashedPassword)
-  │  3. Gera JWT com claims: cpf, role
-  ▼
-JWT Token (resposta)
 
 ---
 
-Lambda: jwt-authorizer (usada por outros serviços para validar tokens)
+## Como as informações são compartilhadas
+
+O Terraform resolve tudo automaticamente via **remote state** e **data sources**, sem nenhum passo manual:
+
+```
+infra-app (VPC, EKS)              infra-db (RDS)                lambda-auth
+       │                                │                            │
+       │  Remote state:                 │  Remote state:             │
+       ├─ subnets privadas ────────────>├─ endereço do banco ──────>│
+       ├─ security group do cluster ──>│├─ porta do banco ─────────>│
+       ├─ nome do cluster ────────────>│├─ nome do banco ──────────>│
+       │                                ├─ security group do RDS ──>│
+       │                                                             │
+       │  Data source (aws_lb):                                      │
+       │  O ALB do app-siaes é encontrado                           │
+       │  automaticamente pelas tags que o                           │
+       │  Load Balancer Controller aplica ─────────────────────────>│
 ```
 
 ---
 
 ## Deploy
 
-A infraestrutura e o codigo sao gerenciados separadamente:
-
-- **Terraform** cuida da infraestrutura (Lambda, API Gateway, IAM, S3 bucket, etc.)
-- **GitHub Actions** cuida do deploy de codigo (build JAR, upload S3, atualiza Lambda)
-
-### 1. Infraestrutura (primeira vez)
-
-Configurar variaveis:
+### 1. Provisionar a infraestrutura (primeira vez)
 
 ```bash
 cd infra/environments/prod
+
+# Copie o exemplo e preencha com seus valores
 cp terraform.tfvars.example terraform.tfvars
 ```
 
-Edite `terraform.tfvars` com as credenciais sensiveis (`jwt_secret`, `db_password`). Os dados de rede e banco sao obtidos automaticamente via `terraform_remote_state`.
+Edite `terraform.tfvars` com:
+- `jwt_secret` — segredo JWT (deve ser o **mesmo** usado no app-siaes)
+- `db_password` — senha do banco de dados
 
-> **Ordem de deploy obrigatoria:** `infra-app` -> `infra-db` -> `lambda-auth`
-
-Provisionar:
+> Todos os demais dados (host do banco, subnets, security groups, URL do ALB) são obtidos automaticamente.
 
 ```bash
 terraform init
-terraform plan
-terraform apply
+terraform plan     # Revise o que será criado
+terraform apply    # Aplique
 ```
 
-### 2. Deploy de codigo (CI/CD)
+Ao final, o Terraform exibe a URL da API:
 
-A cada push na branch `main`, o GitHub Actions executa automaticamente:
+```
+Outputs:
 
-1. **tests** - Roda `mvn verify`
-2. **build-and-deploy** - Build do JAR, upload para S3, atualiza as Lambdas
+api_url = "https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/Prod"
+```
 
-O workflow precisa dos seguintes **GitHub Secrets**:
+### 2. Deploy do código (automático via CI/CD)
 
-| Secret | Descricao |
+A cada push na branch `main`, o GitHub Actions:
+
+1. Roda os testes (`mvn verify`)
+2. Compila o JAR (`mvn clean package`)
+3. Envia o JAR para o S3
+4. Atualiza as duas Lambdas com o novo código
+
+GitHub Secrets necessários:
+
+| Secret | Descrição |
 |---|---|
-| `AWS_REGION` | Regiao AWS (ex: `us-east-1`) |
-| `AWS_ACCESS_KEY_ID` | Access key da conta AWS |
-| `AWS_SECRET_ACCESS_KEY` | Secret key da conta AWS |
+| `AWS_REGION` | Região AWS (ex: `us-east-1`) |
+| `AWS_ACCESS_KEY_ID` | Chave de acesso AWS |
+| `AWS_SECRET_ACCESS_KEY` | Chave secreta AWS |
 
 ### 3. Deploy manual (opcional)
 
-Se precisar fazer deploy sem CI/CD:
-
 ```bash
 mvn clean package
+
 aws s3 cp target/lambda-auth-1.0-SNAPSHOT.jar s3://lambda-auth-artifacts/prod/lambda-auth.jar
-aws lambda update-function-code --function-name lambda-auth-authenticate --s3-bucket lambda-auth-artifacts --s3-key prod/lambda-auth.jar
-aws lambda update-function-code --function-name lambda-auth-jwt-authorizer --s3-bucket lambda-auth-artifacts --s3-key prod/lambda-auth.jar
+
+aws lambda update-function-code --function-name lambda-auth-authenticate \
+  --s3-bucket lambda-auth-artifacts --s3-key prod/lambda-auth.jar
+
+aws lambda update-function-code --function-name lambda-auth-jwt-authorizer \
+  --s3-bucket lambda-auth-artifacts --s3-key prod/lambda-auth.jar
 ```
 
 ---
 
-## Testando a API
+## Testando
 
-Use a URL que o Terraform imprime no output `api_url`:
+Use a URL do output `api_url`.
 
+### Login
+
+```bash
+curl -X POST https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/Prod/authenticate \
+  -H "Content-Type: application/json" \
+  -d '{"cpf": "12345678909", "password": "suaSenha"}'
 ```
-POST https://xxxx.execute-api.us-east-1.amazonaws.com/Prod/authenticate
-Content-Type: application/json
 
+Resposta (sucesso):
+
+```json
 {
-  "cpf": "12345678909",
-  "password": "suaSenha"
+  "authorized": true,
+  "message": "Cliente autenticado com sucesso",
+  "token": "eyJhbGciOiJIUzI1NiIs..."
 }
 ```
 
-A Lambda consulta a tabela `users` do app-siaes pelo campo `document` (CPF) e valida a senha com BCrypt. Se autenticado, retorna um JWT com as claims `cpf` e `role`.
+### Acessando endpoints protegidos
+
+Com o token, acesse qualquer endpoint do app-siaes através do API Gateway:
+
+```bash
+curl https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/Prod/service-orders \
+  -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
+```
+
+A requisição é validada pelo Lambda Authorizer e encaminhada automaticamente para o app-siaes no EKS.
 
 ---
 
-## Estrutura do Codigo Java
+## Recursos criados pelo Terraform
 
-```
-src/main/java/br/com/challenge/
-├── auth/
-│   ├── AuthHandler.java          # Handler principal de autenticação
-│   ├── CpfValidator.java         # Validação de CPF
-│   ├── DbClientRepository.java   # Consulta tabela users + verificação BCrypt
-│   ├── JsonAuthentication.java   # Parse do JSON de entrada
-│   └── JwtService.java           # Geração de tokens JWT (issuer: siaes-api)
-├── authorizer/
-│   ├── App.java                  # Handler do JWT Authorizer
-│   ├── PolicyGenerator.java      # Geração de policies IAM
-│   └── TokenExtractor.java       # Extração do token do header
-└── events/
-    ├── auth-event.json           # Evento de teste para autenticação
-    └── authorizer-event.json     # Evento de teste para o authorizer
-```
+| Recurso | Nome | O que faz |
+|---|---|---|
+| S3 Bucket | `lambda-auth-artifacts` | Armazena o JAR das Lambdas |
+| IAM Role | `lambda-auth-lambda-role` | Permissões (logs, VPC, S3) |
+| Lambda | `lambda-auth-authenticate` | Login: CPF+senha → JWT |
+| Lambda | `lambda-auth-jwt-authorizer` | Valida tokens JWT |
+| API Gateway | `lambda-auth-api` | Ponto de entrada de todas as requisições |
+| Authorizer | `jwt-authorizer` | Conecta a Lambda de autorização ao API Gateway |
+| VPC Link | `lambda-auth-api-vpc-link` | Túnel privado entre API Gateway e ALB do EKS |
+| Rota | `POST /authenticate` | Endpoint de login (pública) |
+| Rota | `ANY /{proxy+}` | Encaminha tudo para o app-siaes (protegida pelo authorizer) |

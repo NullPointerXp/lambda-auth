@@ -47,7 +47,7 @@ public class AuthHandler implements RequestHandler<APIGatewayProxyRequestEvent, 
                 return apiResponse(401, mapper.writeValueAsString(Map.of("message", "Usuário ou senha inválidos")));
             }
 
-            String token = jwtService.generateToken(cpf, user.role());
+            String token = jwtService.generateToken(user.login(), user.role());
 
             return apiResponse(200, mapper.writeValueAsString(Map.of(
                     "authorized", true,
