@@ -39,7 +39,7 @@ module "iam_lambda" {
   tags = var.common_tags
 }
 
-# Remote state do infra-app (VPC, subnets)
+# Remote state do infra-app (VPC, subnets, EKS)
 data "terraform_remote_state" "infra_app" {
   backend = "s3"
 
@@ -61,6 +61,19 @@ data "terraform_remote_state" "infra_db" {
     region  = "us-east-1"
     profile = var.aws_profile
   }
+}
+
+# ALB do app-siaes (criado pelo AWS Load Balancer Controller via Ingress)
+data "aws_lb" "siaes" {
+  tags = {
+    "elbv2.k8s.aws/cluster" = data.terraform_remote_state.infra_app.outputs.cluster_name
+    "ingress.k8s.aws/stack"  = "default/siaes-api-ingress"
+  }
+}
+
+data "aws_lb_listener" "siaes" {
+  load_balancer_arn = data.aws_lb.siaes.arn
+  port              = 80
 }
 
 # Lambda 1: JWT Authorizer
@@ -94,7 +107,7 @@ module "auth" {
   s3_key        = local.s3_artifact_key
 
   vpc_config = {
-    security_group_ids = [data.terraform_remote_state.infra_db.outputs.rds_security_group_id]
+    security_group_ids = [data.terraform_remote_state.infra_app.outputs.eks_node_security_group_id]
     subnet_ids         = data.terraform_remote_state.infra_app.outputs.private_subnets
   }
 
@@ -117,8 +130,7 @@ module "auth" {
 module "api_gateway" {
   source = "../../modules/api-gateway"
 
-  api_name   = "${var.project_name}-api"
-  stage_name = "Prod"
+  api_name = "${var.project_name}-api"
 
   routes = {
     authenticate = {
@@ -127,6 +139,13 @@ module "api_gateway" {
       lambda_function_name = module.auth.function_name
     }
   }
+
+  authorizer_lambda_invoke_arn    = module.jwt_authorizer.invoke_arn
+  authorizer_lambda_function_name = module.jwt_authorizer.function_name
+
+  vpc_link_subnet_ids         = data.terraform_remote_state.infra_app.outputs.private_subnets
+  vpc_link_security_group_ids = [data.terraform_remote_state.infra_app.outputs.eks_node_security_group_id]
+  proxy_target_url            = data.aws_lb_listener.siaes.arn
 
   tags = merge(var.common_tags, {
     Environment = "prod"

@@ -14,16 +14,15 @@ public class App implements RequestHandler<Map<String, Object>, Map<String, Obje
             ? System.getenv("JWT_SECRET")
             : "dev-secret";
 
-    private static final String ISSUER = "lambda-auth";
+    private static final String ISSUER = "siaes-api";
 
     @Override
     public Map<String, Object> handleRequest(Map<String, Object> event, Context context) {
 
-        String methodArn = (String) event.get("methodArn");
         Map<String, String> headers = (Map<String, String>) event.get("headers");
 
         String token = TokenExtractor.extractBearerToken(headers);
-        if (token == null) return PolicyGenerator.generate("Deny", methodArn);
+        if (token == null) return Map.of("isAuthorized", false);
 
         try {
             JWTVerifier verifier = JWT.require(Algorithm.HMAC256(JWT_SECRET))
@@ -32,11 +31,11 @@ public class App implements RequestHandler<Map<String, Object>, Map<String, Obje
 
             verifier.verify(token);
 
-            return PolicyGenerator.generate("Allow", methodArn);
+            return Map.of("isAuthorized", true);
 
         } catch (Exception e) {
             context.getLogger().log("JWT inválido: " + e.getMessage());
-            return PolicyGenerator.generate("Deny", methodArn);
+            return Map.of("isAuthorized", false);
         }
     }
 

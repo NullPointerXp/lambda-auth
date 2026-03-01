@@ -18,7 +18,7 @@ public class DbClientRepository {
 
     public Optional<UserRecord> findByDocument(String document) throws Exception {
         String url = "jdbc:postgresql://" + DB_HOST + ":" + DB_PORT + "/" + DB_NAME;
-        String sql = "SELECT password, role FROM users WHERE document = ? LIMIT 1";
+        String sql = "SELECT login, password, role FROM users WHERE document = ? LIMIT 1";
 
         try (Connection conn = DriverManager.getConnection(url, DB_USER, DB_PASSWORD);
              PreparedStatement stmt = conn.prepareStatement(sql)) {
@@ -29,6 +29,7 @@ public class DbClientRepository {
                 if (!rs.next()) return Optional.empty();
 
                 return Optional.of(new UserRecord(
+                        rs.getString("login"),
                         rs.getString("password"),
                         rs.getString("role")
                 ));
@@ -40,5 +41,5 @@ public class DbClientRepository {
         return BCrypt.checkpw(rawPassword, hashedPassword);
     }
 
-    public record UserRecord(String hashedPassword, String role) {}
+    public record UserRecord(String login, String hashedPassword, String role) {}
 }

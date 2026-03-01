@@ -17,12 +17,13 @@ public class JwtService {
 
     private final Algorithm algorithm = Algorithm.HMAC256(JWT_SECRET);
 
-    public String generateToken(String cpf, String role) {
+    public String generateToken(String login, String role) {
         Instant now = Instant.now();
 
         return JWT.create()
                 .withIssuer(ISSUER)
-                .withSubject(cpf)
+                .withSubject(login)
+                .withClaim("login", login)
                 .withClaim("role", role)
                 .withIssuedAt(Date.from(now))
                 .withExpiresAt(Date.from(now.plusSeconds(EXP_SECONDS)))
