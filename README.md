@@ -82,7 +82,7 @@ VPC Link (túnel privado)
 ALB interno ──── EKS (app-siaes)
 ```
 
-Se o token for inválido ou ausente, o API Gateway retorna `403 Forbidden` sem nem chegar ao app-siaes.
+Se o token for inválido ou ausente, o API Gateway retorna `401 Unauthorized` sem nem chegar ao app-siaes.
 
 ### Diagrama completo
 
@@ -235,7 +235,7 @@ Ao final, o Terraform exibe a URL da API:
 ```
 Outputs:
 
-api_url = "https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/Prod"
+api_url = "https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com"
 ```
 
 ### 2. Deploy do código (automático via CI/CD)
@@ -278,7 +278,7 @@ Use a URL do output `api_url`.
 ### Login
 
 ```bash
-curl -X POST https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/Prod/authenticate \
+curl -X POST https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/authenticate \
   -H "Content-Type: application/json" \
   -d '{"cpf": "12345678909", "password": "suaSenha"}'
 ```
@@ -298,7 +298,7 @@ Resposta (sucesso):
 Com o token, acesse qualquer endpoint do app-siaes através do API Gateway:
 
 ```bash
-curl https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/Prod/service-orders \
+curl https://xxxxxxxxxx.execute-api.us-east-1.amazonaws.com/service-orders \
   -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIs..."
 ```
 

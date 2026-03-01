@@ -3,12 +3,6 @@ variable "api_name" {
   type        = string
 }
 
-variable "stage_name" {
-  description = "Nome do stage (ex: Prod, Dev)"
-  type        = string
-  default     = "Prod"
-}
-
 variable "routes" {
   description = "Mapa de rotas com integração Lambda"
   type = map(object({

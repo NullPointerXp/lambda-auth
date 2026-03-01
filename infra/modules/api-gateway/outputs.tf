@@ -5,7 +5,7 @@ output "api_id" {
 
 output "api_url" {
   description = "URL de invocação da API"
-  value       = aws_apigatewayv2_stage.this.invoke_url
+  value       = aws_apigatewayv2_api.this.api_endpoint
 }
 
 output "execution_arn" {

@@ -107,7 +107,7 @@ module "auth" {
   s3_key        = local.s3_artifact_key
 
   vpc_config = {
-    security_group_ids = [data.terraform_remote_state.infra_db.outputs.rds_security_group_id]
+    security_group_ids = [data.terraform_remote_state.infra_app.outputs.eks_node_security_group_id]
     subnet_ids         = data.terraform_remote_state.infra_app.outputs.private_subnets
   }
 
@@ -130,8 +130,7 @@ module "auth" {
 module "api_gateway" {
   source = "../../modules/api-gateway"
 
-  api_name   = "${var.project_name}-api"
-  stage_name = "Prod"
+  api_name = "${var.project_name}-api"
 
   routes = {
     authenticate = {
@@ -145,7 +144,7 @@ module "api_gateway" {
   authorizer_lambda_function_name = module.jwt_authorizer.function_name
 
   vpc_link_subnet_ids         = data.terraform_remote_state.infra_app.outputs.private_subnets
-  vpc_link_security_group_ids = [data.terraform_remote_state.infra_app.outputs.cluster_security_group_id]
+  vpc_link_security_group_ids = [data.terraform_remote_state.infra_app.outputs.eks_node_security_group_id]
   proxy_target_url            = data.aws_lb_listener.siaes.arn
 
   tags = merge(var.common_tags, {

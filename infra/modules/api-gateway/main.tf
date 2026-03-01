@@ -7,7 +7,7 @@ resource "aws_apigatewayv2_api" "this" {
 
 resource "aws_apigatewayv2_stage" "this" {
   api_id      = aws_apigatewayv2_api.this.id
-  name        = var.stage_name
+  name        = "$default"
   auto_deploy = true
 
   tags = var.tags
@@ -51,6 +51,7 @@ resource "aws_apigatewayv2_authorizer" "jwt" {
   authorizer_type                   = "REQUEST"
   authorizer_uri                    = var.authorizer_lambda_invoke_arn
   authorizer_payload_format_version = "2.0"
+  enable_simple_responses           = true
   identity_sources                  = ["$request.header.Authorization"]
   name                              = "jwt-authorizer"
 
