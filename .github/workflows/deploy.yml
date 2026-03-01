@@ -1,0 +1,80 @@
+name: Deploy Lambda Auth
+
+on:
+  push:
+    branches: [ "main" ]
+
+env:
+  AWS_REGION: ${{ secrets.AWS_REGION }}
+  S3_BUCKET: lambda-auth-artifacts
+  S3_KEY: prod/lambda-auth.jar
+  JAR_PATH: target/lambda-auth-1.0-SNAPSHOT.jar
+
+jobs:
+
+  tests:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'maven'
+
+      - name: Run tests
+        run: mvn verify
+
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    needs: tests
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'maven'
+
+      - name: Build JAR
+        run: mvn clean package -DskipTests
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Upload JAR to S3
+        run: |
+          aws s3 cp $JAR_PATH s3://$S3_BUCKET/$S3_KEY
+
+      - name: Update Lambda functions
+        run: |
+          for FUNCTION in lambda-auth-jwt-authorizer lambda-auth-authenticate; do
+            echo "Updating $FUNCTION..."
+            aws lambda update-function-code \
+              --function-name $FUNCTION \
+              --s3-bucket $S3_BUCKET \
+              --s3-key $S3_KEY \
+              --region $AWS_REGION
+          done
+
+      - name: Wait for Lambda updates
+        run: |
+          for FUNCTION in lambda-auth-jwt-authorizer lambda-auth-authenticate; do
+            echo "Waiting for $FUNCTION to be ready..."
+            aws lambda wait function-updated \
+              --function-name $FUNCTION \
+              --region $AWS_REGION
+            echo "$FUNCTION updated successfully"
+          done

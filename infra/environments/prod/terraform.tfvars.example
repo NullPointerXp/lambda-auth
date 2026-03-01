@@ -1,0 +1,5 @@
+# JWT
+jwt_secret = "seu-segredo-jwt"
+
+# Banco de Dados (host, porta e nome vêm via remote state do infra-db)
+db_password = "sua-senha-do-banco"
