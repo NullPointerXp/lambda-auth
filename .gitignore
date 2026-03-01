@@ -36,21 +36,18 @@ build/
 
 ### Terraform ###
 **/.terraform/
+.terraform.lock.hcl
 *.tfstate
 *.tfstate.*
 crash.log
+crash.*.log
 *.tfvars
 *.tfvars.json
-
-# arquivos locais do terraform
 override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
-
-# Terraform plan
 *.tfplan
-
-# logs
+**/placeholder.zip
 .terraformrc
 terraform.rc
