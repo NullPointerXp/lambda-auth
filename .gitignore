@@ -4,10 +4,7 @@ target/
 !**/src/test/**/target/
 
 ### IntelliJ IDEA ###
-.idea/modules.xml
-.idea/jarRepositories.xml
-.idea/compiler.xml
-.idea/libraries/
+.idea/
 *.iws
 *.iml
 *.ipr
@@ -39,21 +36,17 @@ build/
 
 ### Terraform ###
 **/.terraform/
+.terraform.lock.hcl
 *.tfstate
 *.tfstate.*
 crash.log
+crash.*.log
 *.tfvars
 *.tfvars.json
-
-# arquivos locais do terraform
 override.tf
 override.tf.json
 *_override.tf
 *_override.tf.json
-
-# Terraform plan
 *.tfplan
-
-# logs
 .terraformrc
 terraform.rc
