@@ -48,6 +48,7 @@ data "terraform_remote_state" "infra_app" {
   }
 }
 
+
 data "terraform_remote_state" "infra_db" {
   backend = "s3"
 
